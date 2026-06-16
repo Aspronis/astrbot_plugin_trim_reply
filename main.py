@@ -1,24 +1,35 @@
-from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
+from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
-from astrbot.api import logger
+import logging
 
-@register("helloworld", "YourName", "一个简单的 Hello World 插件", "1.0.0")
-class MyPlugin(Star):
+logger = logging.getLogger("astrbot")
+
+@register("trim_reply", "Owner", "自动裁切大模型回复末尾烦人的空行与换行符", "1.0.0")
+class TrimReplyPlugin(Star):
     def __init__(self, context: Context):
         super().__init__(context)
 
-    async def initialize(self):
-        """可选择实现异步的插件初始化方法，当实例化该插件类之后会自动调用该方法。"""
+    @filter.on_decorating_result()
+    async def on_decorating_result(self, event: AstrMessageEvent):
+        """
+        在消息经过所有处理、即将打包发送给 QQ 前强行拦截
+        """
+        result = event.get_result()
+        
+        # 如果根本没有返回结果，或者消息链为空，直接跳过
+        if not result or not result.chain:
+            return
 
-    # 注册指令的装饰器。指令名为 helloworld。注册成功后，发送 `/helloworld` 就会触发这个指令，并回复 `你好, {user_name}!`
-    @filter.command("helloworld")
-    async def helloworld(self, event: AstrMessageEvent):
-        """这是一个 hello world 指令""" # 这是 handler 的描述，将会被解析方便用户了解插件内容。建议填写。
-        user_name = event.get_sender_name()
-        message_str = event.message_str # 用户发的纯文本消息字符串
-        message_chain = event.get_messages() # 用户所发的消息的消息链 # from astrbot.api.message_components import *
-        logger.info(message_chain)
-        yield event.plain_result(f"Hello, {user_name}, 你发了 {message_str}!") # 发送一条纯文本消息
-
-    async def terminate(self):
-        """可选择实现异步的插件销毁方法，当插件被卸载/停用时会调用。"""
+        # 倒序遍历消息组件（防止有些时候最后放了图片或者语音，我们要找最后一个文本）
+        for comp in reversed(result.chain):
+            # 只要组件有 text 属性（比如纯文本 Plain 组件），就对其执行右侧裁切
+            if hasattr(comp, 'text') and isinstance(comp.text, str):
+                orig_text = comp.text
+                trimmed_text = orig_text.rstrip() # 核心：强行切掉右侧所有的空格、换行(\n)、回车(\r)
+                
+                if orig_text != trimmed_text:
+                    comp.text = trimmed_text
+                    logger.info("[修剪插件] 已成功为您切掉句尾的多余空行！")
+                
+                # 裁切完最后一个文本组件后，直接收工，不需要再往前找了
+                break
